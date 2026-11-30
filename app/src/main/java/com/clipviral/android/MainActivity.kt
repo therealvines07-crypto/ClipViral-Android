@@ -4,6 +4,8 @@ package com.clipviral.android
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.graphics.Color
 import android.view.Gravity
 import android.widget.Button
@@ -12,10 +14,18 @@ import android.widget.TextView
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.media.MediaMetadataRetriever
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
 
     private lateinit var info: TextView
+    private lateinit var scanButton: Button
+    private var selectedUri: Uri? = null
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val executor = Executors.newSingleThreadExecutor()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -23,7 +33,7 @@ class MainActivity : Activity() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(32, 32, 32, 32)
+            setPadding(28, 28, 28, 28)
             setBackgroundColor(Color.rgb(16, 19, 29))
         }
 
@@ -41,13 +51,21 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         }
 
-        val button = Button(this).apply {
+        val selectButton = Button(this).apply {
             text = "Select Long Video"
             setOnClickListener {
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
                 intent.type = "video/*"
                 intent.addCategory(Intent.CATEGORY_OPENABLE)
                 startActivityForResult(intent, 100)
+            }
+        }
+
+        scanButton = Button(this).apply {
+            text = "Scan Video"
+            isEnabled = false
+            setOnClickListener {
+                selectedUri?.let { scanVideo(it) }
             }
         }
 
@@ -59,7 +77,8 @@ class MainActivity : Activity() {
 
         layout.addView(title)
         layout.addView(subtitle)
-        layout.addView(button)
+        layout.addView(selectButton)
+        layout.addView(scanButton)
         layout.addView(info)
 
         setContentView(layout)
@@ -74,11 +93,21 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
 
         if (requestCode == 100 && resultCode == RESULT_OK) {
-            val uri: Uri? = data?.data
+            val uri = data?.data ?: return
 
-            if (uri != null) {
-                showVideoInfo(uri)
+            try {
+                data.flags.let {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        it and Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+            } catch (_: Exception) {
             }
+
+            selectedUri = uri
+            showVideoInfo(uri)
+            scanButton.isEnabled = true
         }
     }
 
@@ -89,50 +118,137 @@ class MainActivity : Activity() {
 
             contentResolver.query(uri, null, null, null, null)?.use {
                 if (it.moveToFirst()) {
-                    val nameIndex = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    val sizeIndex = it.getColumnIndex(OpenableColumns.SIZE)
+                    val n = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val s = it.getColumnIndex(OpenableColumns.SIZE)
 
-                    if (nameIndex >= 0) {
-                        name = it.getString(nameIndex) ?: "Unknown"
-                    }
+                    if (n >= 0) name = it.getString(n) ?: "Unknown"
 
-                    if (sizeIndex >= 0) {
-                        val bytes = it.getLong(sizeIndex)
+                    if (s >= 0) {
+                        val bytes = it.getLong(s)
                         if (bytes >= 0) {
-                            size = String.format("%.2f GB",
-                                bytes / (1024.0 * 1024.0 * 1024.0))
+                            size = String.format(
+                                "%.2f GB",
+                                bytes / (1024.0 * 1024.0 * 1024.0)
+                            )
                         }
                     }
                 }
             }
 
             val retriever = MediaMetadataRetriever()
-            try {
-                retriever.setDataSource(this, uri)
+            retriever.setDataSource(this, uri)
 
-                val duration = retriever.extractMetadata(
-                    MediaMetadataRetriever.METADATA_KEY_DURATION
-                )?.toLongOrNull() ?: 0L
+            val duration = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_DURATION
+            )?.toLongOrNull() ?: 0L
 
-                val seconds = duration / 1000
-                val minutes = seconds / 60
+            retriever.release()
 
-                info.text = """
-                    VIDEO SELECTED!
+            info.text = """
+                VIDEO SELECTED!
 
-                    Name: $name
+                Name: $name
+                Size: $size
+                Duration: ${duration / 60000}m ${(duration / 1000) % 60}s
 
-                    Size: $size
-
-                    Duration: ${minutes}m ${seconds % 60}s
-                """.trimIndent()
-
-            } finally {
-                retriever.release()
-            }
+                Ready to scan.
+            """.trimIndent()
 
         } catch (e: Exception) {
             info.text = "Video reading error: ${e.message}"
         }
+    }
+
+    private fun scanVideo(uri: Uri) {
+        scanButton.isEnabled = false
+        info.text = "Scanning video...\nPlease wait."
+
+        executor.execute {
+            val extractor = MediaExtractor()
+
+            try {
+                extractor.setDataSource(this, uri, null)
+
+                val videoTracks = mutableSetOf<Int>()
+                val chunks = mutableMapOf<Long, IntArray>()
+
+                for (i in 0 until extractor.trackCount) {
+                    val format = extractor.getTrackFormat(i)
+                    val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
+
+                    extractor.selectTrack(i)
+
+                    if (mime.startsWith("video/")) {
+                        videoTracks.add(i)
+                    }
+                }
+
+                var totalSamples = 0L
+                var totalKeyframes = 0L
+
+                while (extractor.sampleTime >= 0) {
+                    val timeUs = extractor.sampleTime
+                    val track = extractor.sampleTrackIndex
+                    val chunk = timeUs / 300_000_000L
+
+                    val stats = chunks.getOrPut(chunk) {
+                        intArrayOf(0, 0)
+                    }
+
+                    stats[0]++
+
+                    if (
+                        videoTracks.contains(track) &&
+                        (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0
+                    ) {
+                        stats[1]++
+                        totalKeyframes++
+                    }
+
+                    totalSamples++
+
+                    if (totalSamples % 5000L == 0L) {
+                        val count = totalSamples
+                        handler.post {
+                            info.text = "Scanning video...\nSamples read: $count"
+                        }
+                    }
+
+                    if (!extractor.advance()) break
+                }
+
+                val report = StringBuilder()
+                report.append("SCAN COMPLETE!\n\n")
+                report.append("Total samples: $totalSamples\n")
+                report.append("Video keyframes: $totalKeyframes\n")
+                report.append("5-minute segments: ${chunks.size}\n\n")
+
+                for ((index, stats) in chunks.toSortedMap()) {
+                    val start = index * 5
+                    report.append(
+                        "${start}–${start + 5} min: " +
+                        "${stats[0]} samples, ${stats[1]} keyframes\n"
+                    )
+                }
+
+                handler.post {
+                    info.text = report.toString()
+                    scanButton.isEnabled = true
+                }
+
+            } catch (e: Exception) {
+                handler.post {
+                    info.text = "Scan error: ${e.message}"
+                    scanButton.isEnabled = true
+                }
+            } finally {
+                extractor.release()
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        executor.shutdown()
+        super.onDestroy()
     }
 }
