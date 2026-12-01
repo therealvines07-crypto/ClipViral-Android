@@ -16,6 +16,8 @@ import android.provider.OpenableColumns
 import android.media.MediaMetadataRetriever
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.AudioFormat
+import android.media.AudioRecord
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
