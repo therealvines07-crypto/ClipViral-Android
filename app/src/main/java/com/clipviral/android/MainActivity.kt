@@ -227,6 +227,10 @@ class MainActivity : Activity() {
 
                 report.append(audioReport)
                 report.append("\n\n")
+                val visualReport = analyzeVisualChanges(uri)
+
+                report.append(visualReport)
+                report.append("\n\n")
                 report.append("Total samples: $totalSamples\n")
                 report.append("Video keyframes: $totalKeyframes\n")
                 report.append("5-minute segments: ${chunks.size}\n\n")
