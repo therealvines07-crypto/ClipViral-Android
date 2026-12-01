@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.graphics.Color
+import android.graphics.Bitmap
 import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
@@ -404,6 +405,91 @@ return "Audio analysed: ${scores.size} seconds\n" +
         extractor.release()
     }
 }
+    private fun analyzeVisualChanges(uri: Uri): String {
+    val retriever = MediaMetadataRetriever()
+    val changes = mutableListOf<Pair<Long, Double>>()
+
+    try {
+        retriever.setDataSource(this, uri)
+
+        val durationMs = retriever.extractMetadata(
+            MediaMetadataRetriever.METADATA_KEY_DURATION
+        )?.toLongOrNull() ?: return "Video duration unavailable."
+
+        var previousBitmap: Bitmap? = null
+
+        for (second in 0L until durationMs / 1000L step 5L) {
+            val frame = retriever.getFrameAtTime(
+                second * 1_000_000L,
+                MediaMetadataRetriever.OPTION_CLOSEST
+            ) ?: continue
+
+            val small = Bitmap.createScaledBitmap(frame, 32, 32, true)
+
+            if (small !== frame) {
+                frame.recycle()
+            }
+
+            val previous = previousBitmap
+
+            if (previous != null) {
+                var difference = 0.0
+                var pixels = 0
+
+                for (y in 0 until 32) {
+                    for (x in 0 until 32) {
+                        val a = previous.getPixel(x, y)
+                        val b = small.getPixel(x, y)
+
+                        difference += kotlin.math.abs(
+                            Color.red(a) - Color.red(b)
+                        )
+                        difference += kotlin.math.abs(
+                            Color.green(a) - Color.green(b)
+                        )
+                        difference += kotlin.math.abs(
+                            Color.blue(a) - Color.blue(b)
+                        )
+
+                        pixels++
+                    }
+                }
+
+                val score = difference / (pixels * 3.0)
+
+                if (score >= 25.0) {
+                    changes.add(Pair(second, score))
+                }
+            }
+
+            previousBitmap?.recycle()
+            previousBitmap = small
+        }
+
+        previousBitmap?.recycle()
+
+        val results = changes
+            .sortedByDescending { it.second }
+            .distinctBy { it.first / 10 }
+            .take(5)
+            .sortedBy { it.first }
+
+        if (results.isEmpty()) {
+            return "No major visual changes detected."
+        }
+
+        val report = results.mapIndexed { index, item ->
+            "${index + 1}. ${item.first} seconds (change ${"%.1f".format(item.second)})"
+        }.joinToString("\n")
+
+        return "Potential visual changes:\n$report"
+
+    } catch (e: Exception) {
+        return "Visual analysis error: ${e.message}"
+    } finally {
+        retriever.release()
+    }
+    }
     override fun onDestroy() {
         executor.shutdown()
         super.onDestroy()
