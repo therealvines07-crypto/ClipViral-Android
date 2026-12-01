@@ -368,12 +368,31 @@ private fun analyzeAudio(uri: Uri): String {
             return "Audio analysis: No samples found."
         }
 
-        val loudest = scores.maxByOrNull { it.value }!!
+        val highlights = mutableListOf<Map.Entry<Long, Double>>()
 
-        return "Audio analysed: ${scores.size} seconds\n" +
-               "Loudest moment: ${loudest.key} seconds\n" +
-               "Audio intensity: ${"%.3f".format(loudest.value)}"
+for (entry in scores.entries.sortedByDescending { it.value }) {
+    if (highlights.none {
+            kotlin.math.abs(it.key - entry.key) < 5L
+        }) {
+        highlights.add(entry)
+    }
 
+    if (highlights.size == 5) break
+}
+
+val highlightText = highlights
+    .sortedBy { it.key }
+    .mapIndexed { index, entry ->
+        "${index + 1}. ${entry.key} seconds (intensity ${"%.3f".format(entry.value)})"
+    }
+    .joinToString("\n")
+
+val loudest = scores.maxByOrNull { it.value }!!
+
+return "Audio analysed: ${scores.size} seconds\n" +
+        "Potential highlights:\n$highlightText\n\n" +
+        "Loudest moment: ${loudest.key} seconds\n" +
+        "Audio intensity: ${"%.3f".format(loudest.value)}"
     } catch (e: Exception) {
         return "Audio analysis error: ${e.message}"
     } finally {
