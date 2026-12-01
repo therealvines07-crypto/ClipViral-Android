@@ -185,7 +185,8 @@ class MainActivity : Activity() {
 
                 var totalSamples = 0L
                 var totalKeyframes = 0L
-
+                 extractor.seekTo(0L,
+                 MediaExtractor.SEEK_TO_CLOSEST_SYNC)
                 while (extractor.sampleTime >= 0) {
                     val timeUs = extractor.sampleTime
                     val track = extractor.sampleTrackIndex
