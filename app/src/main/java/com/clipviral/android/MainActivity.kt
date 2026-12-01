@@ -222,6 +222,10 @@ class MainActivity : Activity() {
 
                 val report = StringBuilder()
                 report.append("SCAN COMPLETE!\n\n")
+                val audioReport = analyzeAudio(uri)
+
+                report.append(audioReport)
+                report.append("\n\n")
                 report.append("Total samples: $totalSamples\n")
                 report.append("Video keyframes: $totalKeyframes\n")
                 report.append("5-minute segments: ${chunks.size}\n\n")
