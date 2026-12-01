@@ -249,7 +249,138 @@ class MainActivity : Activity() {
             }
         }
     }
+private fun analyzeAudio(uri: Uri): String {
+    val extractor = MediaExtractor()
+    var decoder: MediaCodec? = null
 
+    try {
+        extractor.setDataSource(this, uri, null)
+
+        var audioTrack = -1
+        var audioFormat: MediaFormat? = null
+
+        for (i in 0 until extractor.trackCount) {
+            val format = extractor.getTrackFormat(i)
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+
+            if (mime.startsWith("audio/")) {
+                audioTrack = i
+                audioFormat = format
+                break
+            }
+        }
+
+        if (audioTrack < 0 || audioFormat == null) {
+            return "No audio track found."
+        }
+
+        extractor.selectTrack(audioTrack)
+
+        val mime = audioFormat.getString(MediaFormat.KEY_MIME)!!
+        decoder = MediaCodec.createDecoderByType(mime)
+        decoder.configure(audioFormat, null, null, 0)
+        decoder.start()
+
+        val scores = sortedMapOf<Long, Double>()
+        val bufferInfo = MediaCodec.BufferInfo()
+
+        var inputDone = false
+        var outputDone = false
+
+        while (!outputDone) {
+
+            if (!inputDone) {
+                val inputIndex = decoder.dequeueInputBuffer(10000)
+
+                if (inputIndex >= 0) {
+                    val inputBuffer = decoder.getInputBuffer(inputIndex)!!
+
+                    val sampleSize = extractor.readSampleData(inputBuffer, 0)
+
+                    if (sampleSize < 0) {
+                        decoder.queueInputBuffer(
+                            inputIndex, 0, 0, 0,
+                            MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                        )
+                        inputDone = true
+                    } else {
+                        val time = extractor.sampleTime
+
+                        decoder.queueInputBuffer(
+                            inputIndex, 0, sampleSize, time, 0
+                        )
+                        extractor.advance()
+                    }
+                }
+            }
+
+            val outputIndex = decoder.dequeueOutputBuffer(
+                bufferInfo, 10000
+            )
+
+            if (outputIndex >= 0) {
+                val output = decoder.getOutputBuffer(outputIndex)
+
+                if (output != null && bufferInfo.size > 0) {
+                    output.position(bufferInfo.offset)
+                    output.limit(bufferInfo.offset + bufferInfo.size)
+
+                    val pcm = output.slice().order(
+                        java.nio.ByteOrder.LITTLE_ENDIAN
+                    )
+
+                    var sum = 0.0
+                    var count = 0
+
+                    while (pcm.remaining() >= 2) {
+                        val sample = pcm.short.toDouble() / 32768.0
+                        sum += sample * sample
+                        count++
+                    }
+
+                    if (count > 0) {
+                        val rms = kotlin.math.sqrt(sum / count)
+                        val second = bufferInfo.presentationTimeUs / 1000000L
+
+                        scores[second] = maxOf(
+                            scores[second] ?: 0.0,
+                            rms
+                        )
+                    }
+                }
+
+                if (
+                    bufferInfo.flags and
+                    MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                ) {
+                    outputDone = true
+                }
+
+                decoder.releaseOutputBuffer(outputIndex, false)
+            }
+        }
+
+        if (scores.isEmpty()) {
+            return "Audio analysis: No samples found."
+        }
+
+        val loudest = scores.maxByOrNull { it.value }!!
+
+        return "Audio analysed: ${scores.size} seconds\n" +
+               "Loudest moment: ${loudest.key} seconds\n" +
+               "Audio intensity: ${"%.3f".format(loudest.value)}"
+
+    } catch (e: Exception) {
+        return "Audio analysis error: ${e.message}"
+    } finally {
+        try {
+            decoder?.stop()
+        } catch (_: Exception) {}
+
+        decoder?.release()
+        extractor.release()
+    }
+}
     override fun onDestroy() {
         executor.shutdown()
         super.onDestroy()
